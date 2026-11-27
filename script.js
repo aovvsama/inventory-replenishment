@@ -7,6 +7,8 @@ class InventoryReplenishmentGenerator {
         };
         this.processedData = null;
         this.originalData = null;
+        this.stockMode = null;
+        this.dataStats = null;
         
         this.initializeEventListeners();
     }
@@ -53,13 +55,15 @@ class InventoryReplenishmentGenerator {
             this.originalData = data;
             this.updateProgress(40, '正在处理数据...');
             
-            const processedData = this.processData(data);
+            const result = this.processData(data);
             this.updateProgress(70, '正在生成文档...');
             
-            this.processedData = processedData;
+            this.processedData = result.products;
+            this.stockMode = result.mode;
+            this.dataStats = result.stats;
             this.updateProgress(100, '处理完成！');
             
-            this.showResult(processedData);
+            this.showResult();
         } catch (error) {
             this.showError(error.message);
         }
@@ -75,7 +79,7 @@ class InventoryReplenishmentGenerator {
                     const workbook = XLSX.read(data, { type: 'array' });
                     const firstSheetName = workbook.SheetNames[0];
                     const worksheet = workbook.Sheets[firstSheetName];
-                    const jsonData = XLSX.utils.sheet_to_json(worksheet);
+                    const jsonData = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
                     resolve(jsonData);
                 } catch (error) {
                     reject(new Error('读取Excel文件失败：' + error.message));
@@ -89,50 +93,105 @@ class InventoryReplenishmentGenerator {
         });
     }
 
+    cleanText(value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+        return value.toString().trim();
+    }
+
+    parseStock(value) {
+        if (typeof value === 'number') {
+            return Number.isFinite(value) ? value : 0;
+        }
+        const cleaned = this.cleanText(value).replace(/,/g, '');
+        if (cleaned === '') {
+            return 0;
+        }
+        const parsed = parseFloat(cleaned);
+        return Number.isFinite(parsed) ? parsed : 0;
+    }
+
+    getStockModeLabel() {
+        return this.stockMode === 'new'
+            ? '正常品仓 · 可用库存 > 0'
+            : '总库存 > 0（兼容旧表回退）';
+    }
+
     processData(data) {
         if (!data || data.length === 0) {
             throw new Error('Excel文件中没有数据');
         }
 
-        const cleanedData = data.filter(row => {
-            const hasColor = row['Color'] && row['Color'].toString().trim() !== '';
-            const hasSize = row['Size'] && row['Size'].toString().trim() !== '';
-            const hasStock = parseFloat(row['总库存']) > 0;
-            
-            return hasColor && hasSize && hasStock;
-        });
+        const availableColumns = Object.keys(data[0]);
+        const hasNewColumns = availableColumns.includes('仓库名称') && availableColumns.includes('可用库存');
+        const hasLegacyColumn = availableColumns.includes('总库存');
 
-        if (cleanedData.length === 0) {
-            throw new Error('清理后没有有效数据，请检查Excel文件内容');
+        if (!hasNewColumns && !hasLegacyColumn) {
+            throw new Error('缺少可用的库存列：需要「仓库名称 + 可用库存」，或旧表的「总库存」。\n\n检测到的列名：' + availableColumns.join(', '));
         }
 
-        const columnMap = {
-            productCode: '商品条码',
-            color: 'Color', 
-            size: 'Size',
-            stock: '总库存'
-        };
-
-        const availableColumns = Object.keys(cleanedData[0]);
-        const missingColumns = [];
-        
-        for (const [key, columnName] of Object.entries(columnMap)) {
-            if (!availableColumns.includes(columnName)) {
-                missingColumns.push(columnName);
-            }
+        const mode = hasNewColumns ? 'new' : 'legacy';
+        const stockColumn = hasNewColumns ? '可用库存' : '总库存';
+        const requiredColumns = ['商品条码', 'Color', 'Size', stockColumn];
+        if (hasNewColumns) {
+            requiredColumns.push('仓库名称');
         }
 
+        const missingColumns = requiredColumns.filter(columnName => !availableColumns.includes(columnName));
         if (missingColumns.length > 0) {
             throw new Error('缺少必需的列：' + missingColumns.join(', ') + '\n\n检测到的列名：' + availableColumns.join(', '));
         }
 
+        const stats = {
+            mode: mode,
+            totalRows: data.length,
+            includedRows: 0,
+            excludedRows: 0,
+            nonNormalWarehouseRows: 0,
+            missingFieldRows: 0,
+            zeroStockRows: 0,
+            duplicateSizeRows: 0,
+            vRows: 0,
+            vwRows: 0,
+            otherRows: 0
+        };
+
         const grouped = {};
-        cleanedData.forEach(row => {
-            const productCode = row[columnMap.productCode].toString().trim();
-            const color = row[columnMap.color].toString().trim();
-            const size = row[columnMap.size].toString().trim();
-            const stock = parseFloat(row[columnMap.stock]) || 0;
-            
+
+        data.forEach(row => {
+            if (hasNewColumns && this.cleanText(row['仓库名称']) !== '正常品仓') {
+                stats.nonNormalWarehouseRows += 1;
+                stats.excludedRows += 1;
+                return;
+            }
+
+            const productCode = this.cleanText(row['商品条码']);
+            const color = this.cleanText(row['Color']);
+            const size = this.cleanText(row['Size']);
+
+            if (!productCode || !color || !size) {
+                stats.missingFieldRows += 1;
+                stats.excludedRows += 1;
+                return;
+            }
+
+            const stock = this.parseStock(row[stockColumn]);
+            if (!(stock > 0)) {
+                stats.zeroStockRows += 1;
+                stats.excludedRows += 1;
+                return;
+            }
+
+            stats.includedRows += 1;
+            if (productCode.startsWith('VW')) {
+                stats.vwRows += 1;
+            } else if (productCode.startsWith('V')) {
+                stats.vRows += 1;
+            } else {
+                stats.otherRows += 1;
+            }
+
             const key = productCode + '_' + color;
             if (!grouped[key]) {
                 grouped[key] = {
@@ -141,20 +200,31 @@ class InventoryReplenishmentGenerator {
                     sizes: new Map()
                 };
             }
+            if (grouped[key].sizes.has(size)) {
+                stats.duplicateSizeRows += 1;
+            }
             grouped[key].sizes.set(size, stock);
         });
 
-        const processedData = Object.values(grouped).map(item => ({
+        const products = Object.values(grouped).map(item => ({
             productCode: item.productCode,
             color: item.color,
             sizes: this.sortSizesWithStock(Array.from(item.sizes.entries()))
         }));
 
-        if (processedData.length === 0) {
-            throw new Error('没有找到有效的产品数据');
+        if (products.length === 0) {
+            throw new Error('没有找到有效的产品数据，请检查库存口径和列名');
         }
 
-        return processedData;
+        stats.productCombos = products.length;
+        stats.products = new Set(products.map(item => item.productCode)).size;
+
+        return {
+            products: products,
+            mode: mode,
+            stats: stats,
+            stockColumn: stockColumn
+        };
     }
 
     sortSizesWithStock(sizeStockPairs) {
@@ -231,6 +301,21 @@ class InventoryReplenishmentGenerator {
         return result;
     }
 
+    createStockModeParagraph() {
+        return new docx.Paragraph({
+            children: [
+                new docx.TextRun({
+                    text: '库存口径：' + this.getStockModeLabel(),
+                    size: 12,
+                    color: '666666',
+                    font: '微软雅黑'
+                })
+            ],
+            alignment: docx.AlignmentType.CENTER,
+            spacing: { after: 160 }
+        });
+    }
+
     // 主要的Word文档生成方法（使用正确的分页逻辑）
     generateWordDocument() {
         const separatedProducts = this.separateVandVWProducts(this.processedData);
@@ -257,6 +342,7 @@ class InventoryReplenishmentGenerator {
                     spacing: { after: 200 }
                 })
             );
+            docChildren.push(this.createStockModeParagraph());
 
             const vGroupedProducts = this.groupProductsByCode(vProducts);
             this.createPagedContent(docChildren, vGroupedProducts, rowsPerPage, true);
@@ -281,6 +367,7 @@ class InventoryReplenishmentGenerator {
                     spacing: { after: 200 }
                 })
             );
+            docChildren.push(this.createStockModeParagraph());
 
             const vwGroupedProducts = this.groupProductsByCode(vwProducts);
             this.createPagedContent(docChildren, vwGroupedProducts, rowsPerPage, true);
@@ -586,20 +673,36 @@ class InventoryReplenishmentGenerator {
         document.getElementById('progressText').textContent = text;
     }
 
-    showResult(data) {
+    showResult() {
+        const data = this.processedData || [];
+        const stats = this.dataStats || {};
         const separatedProducts = this.separateVandVWProducts(data);
         const vProducts = separatedProducts.vProducts;
         const vwProducts = separatedProducts.vwProducts;
-        
-        const totalProducts = data.length;
-        
-        const resultText = '处理完成！共找到 ' + data.length + ' 个产品组合\n' +
-                         'V系列: ' + vProducts.length + '个\n' +
-                         'VW系列: ' + vwProducts.length + '个\n\n' +
+        const modeLabel = this.getStockModeLabel();
+
+        const excludedDetail = stats.mode === 'new'
+            ? '   - 非正常品仓：' + stats.nonNormalWarehouseRows + '\n' +
+              '   - 库存 ≤ 0：' + stats.zeroStockRows + '\n' +
+              '   - 缺失字段：' + stats.missingFieldRows
+            : '   - 库存 ≤ 0：' + stats.zeroStockRows + '\n' +
+              '   - 缺失字段：' + stats.missingFieldRows;
+
+        const resultText = '处理完成！\n' +
+                         '库存口径：' + modeLabel + '\n' +
+                         '共找到 ' + stats.productCombos + ' 个产品组合（商品 ' + stats.products + ' 个）\n' +
+                         'V系列: ' + vProducts.length + ' 个（纳入行 ' + stats.vRows + '）\n' +
+                         'VW系列: ' + vwProducts.length + ' 个（纳入行 ' + stats.vwRows + '）\n\n' +
+                         '质量统计：\n' +
+                         '• 原始行数：' + stats.totalRows + '\n' +
+                         '• 纳入行数：' + stats.includedRows + '\n' +
+                         '• 被过滤行数：' + stats.excludedRows + '\n' +
+                         excludedDetail + '\n' +
+                         '• 重复尺码行：' + stats.duplicateSizeRows + '\n\n' +
                          '优化特性：\n' +
                          '• 只显示有库存的尺码\n' +
-                         '• 库存<2的尺码显示为红色\n' +
-                         '• single size run版';
+                         '• 库存<2 的尺码显示为红色\n' +
+                         '• single size run 版';
         
         document.getElementById('resultText').innerHTML = resultText.replace(/\n/g, '<br>');
         
@@ -622,6 +725,12 @@ function resetApp() {
     document.getElementById('uploadArea').style.display = 'block';
     document.getElementById('progressArea').style.display = 'none';
     document.getElementById('resultArea').style.display = 'none';
+    if (app) {
+        app.processedData = null;
+        app.originalData = null;
+        app.stockMode = null;
+        app.dataStats = null;
+    }
 }
 
 let app;

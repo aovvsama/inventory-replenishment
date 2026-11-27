@@ -54,13 +54,16 @@
                 <h4>使用说明：</h4>
                 <ul>
                     <li>支持 .xlsx 和 .xls 格式的Excel文件</li>
-                    <li>Excel文件需要包含以下列：商品条码、Color、Size、总库存</li>
-                    <li>系统会自动分离 V 和 VW 开头的商品</li>
-                    <li>所有处理在浏览器中完成，文件不会上传到服务器</li>
+                    <li>新版口径：优先使用「仓库名称 = 正常品仓」且「可用库存 &gt; 0」的行</li>
+                    <li>兼容旧表：缺少新版列时回退到「总库存 &gt; 0」，并在结果页和 Word 中标注实际口径</li>
+                    <li>基础列：商品条码、Color、Size；系统会自动分离 V 和 VW 开头的商品</li>
+                    <li>结果页显示质量统计；所有处理在浏览器中完成，文件不会上传到服务器</li>
                 </ul>
             </div>
         </main>
     </div>
+
+    <div class="page-signature" aria-hidden="true">/* Code with <span class="signature-heart">♥</span> by Nyxie */</div>
 
     <script src="script.js"></script>
 </body>
