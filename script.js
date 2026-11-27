@@ -301,21 +301,6 @@ class InventoryReplenishmentGenerator {
         return result;
     }
 
-    createStockModeParagraph() {
-        return new docx.Paragraph({
-            children: [
-                new docx.TextRun({
-                    text: '库存口径：' + this.getStockModeLabel(),
-                    size: 12,
-                    color: '666666',
-                    font: '微软雅黑'
-                })
-            ],
-            alignment: docx.AlignmentType.CENTER,
-            spacing: { after: 160 }
-        });
-    }
-
     // 主要的Word文档生成方法（使用正确的分页逻辑）
     generateWordDocument() {
         const separatedProducts = this.separateVandVWProducts(this.processedData);
@@ -342,7 +327,6 @@ class InventoryReplenishmentGenerator {
                     spacing: { after: 200 }
                 })
             );
-            docChildren.push(this.createStockModeParagraph());
 
             const vGroupedProducts = this.groupProductsByCode(vProducts);
             this.createPagedContent(docChildren, vGroupedProducts, rowsPerPage, true);
@@ -367,7 +351,6 @@ class InventoryReplenishmentGenerator {
                     spacing: { after: 200 }
                 })
             );
-            docChildren.push(this.createStockModeParagraph());
 
             const vwGroupedProducts = this.groupProductsByCode(vwProducts);
             this.createPagedContent(docChildren, vwGroupedProducts, rowsPerPage, true);
